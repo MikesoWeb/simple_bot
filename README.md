@@ -47,6 +47,10 @@
 - `high`
 - `critical`
 
+## Требования
+
+- Python 3.10 или новее
+
 ## Запуск
 
 1. Клонировать репозиторий и перейти в его каталог.
@@ -83,6 +87,13 @@ python -m pip install -r requirements.txt
 
 ```bash
 python main.py
+```
+
+## Проверка
+
+```bash
+python -m pip install -r requirements-dev.txt
+pytest
 ```
 
 ## Настройки
