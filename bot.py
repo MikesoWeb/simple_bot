@@ -1,5 +1,6 @@
 from collections.abc import Callable
 from functools import wraps
+from threading import Lock
 from typing import Any
 
 import telebot
@@ -15,6 +16,7 @@ HELP_TEXT = """Команды MyIT Desk:
 /today - задачи на сегодня
 /overdue - просроченные задачи
 /critical - критические задачи
+/status - состояние бота и API
 /new - добавить задачу
 /help - показать справку
 
@@ -46,6 +48,12 @@ def _task_text(task: dict[str, Any]) -> str:
     )
 
 
+def _status_text(api_latency_ms: int | None) -> str:
+    if api_latency_ms is None:
+        return "Бот: работает\nMyIT Desk API: недоступен"
+    return f"Бот: работает\nMyIT Desk API: доступен\nЗадержка: {api_latency_ms} мс"
+
+
 def create_bot(settings: Settings) -> telebot.TeleBot:
     bot = telebot.TeleBot(settings.telegram_bot_token)
     client = MyITDeskClient(
@@ -54,6 +62,8 @@ def create_bot(settings: Settings) -> telebot.TeleBot:
         settings.request_timeout,
         settings.max_retries,
     )
+    completion_lock = Lock()
+    completing_task_ids: set[int] = set()
 
     def private(handler: Callable[..., Any]) -> Callable[..., Any]:
         @wraps(handler)
@@ -85,7 +95,7 @@ def create_bot(settings: Settings) -> telebot.TeleBot:
                 keyboard.add(
                     types.InlineKeyboardButton(
                         "Выполнить",
-                        callback_data=f"complete:{task_id}",
+                        callback_data=f"confirm:{task_id}",
                     )
                 )
             bot.send_message(message.chat.id, _task_text(task), reply_markup=keyboard)
@@ -114,6 +124,16 @@ def create_bot(settings: Settings) -> telebot.TeleBot:
     @private
     def critical_command(message: types.Message) -> None:
         show_tasks(message, "critical")
+
+    @bot.message_handler(commands=["status"])
+    @private
+    def status_command(message: types.Message) -> None:
+        try:
+            latency = client.health_check()
+        except MyITDeskAPIError:
+            bot.reply_to(message, _status_text(None))
+            return
+        bot.reply_to(message, _status_text(latency))
 
     @bot.message_handler(commands=["new"])
     @private
@@ -146,6 +166,36 @@ def create_bot(settings: Settings) -> telebot.TeleBot:
 
         bot.reply_to(message, f"Задача создана.\n\n{_task_text(task)}")
 
+    @bot.callback_query_handler(func=lambda call: call.data.startswith("confirm:"))
+    def confirm_callback(call: types.CallbackQuery) -> None:
+        user_id = call.from_user.id if call.from_user else None
+        if user_id != settings.allowed_telegram_user_id:
+            bot.answer_callback_query(call.id, "Доступ запрещён.")
+            return
+        try:
+            task_id = int(call.data.split(":", 1)[1])
+        except ValueError:
+            bot.answer_callback_query(call.id, "Некорректный номер задачи.")
+            return
+        keyboard = types.InlineKeyboardMarkup()
+        keyboard.row(
+            types.InlineKeyboardButton("Да, выполнить", callback_data=f"complete:{task_id}"),
+            types.InlineKeyboardButton("Отмена", callback_data=f"cancel:{task_id}"),
+        )
+        bot.answer_callback_query(call.id, "Подтверди действие.")
+        if call.message:
+            bot.edit_message_reply_markup(call.message.chat.id, call.message.message_id, reply_markup=keyboard)
+
+    @bot.callback_query_handler(func=lambda call: call.data.startswith("cancel:"))
+    def cancel_callback(call: types.CallbackQuery) -> None:
+        user_id = call.from_user.id if call.from_user else None
+        if user_id != settings.allowed_telegram_user_id:
+            bot.answer_callback_query(call.id, "Доступ запрещён.")
+            return
+        bot.answer_callback_query(call.id, "Действие отменено.")
+        if call.message:
+            bot.edit_message_reply_markup(call.message.chat.id, call.message.message_id, reply_markup=None)
+
     @bot.callback_query_handler(func=lambda call: call.data.startswith("complete:"))
     def complete_callback(call: types.CallbackQuery) -> None:
         user_id = call.from_user.id if call.from_user else None
@@ -155,10 +205,24 @@ def create_bot(settings: Settings) -> telebot.TeleBot:
 
         try:
             task_id = int(call.data.split(":", 1)[1])
-            client.complete_task(task_id)
-        except (ValueError, MyITDeskAPIError) as exc:
+        except ValueError as exc:
             bot.answer_callback_query(call.id, f"Ошибка: {exc}")
             return
+
+        with completion_lock:
+            if task_id in completing_task_ids:
+                bot.answer_callback_query(call.id, "Задача уже обрабатывается.")
+                return
+            completing_task_ids.add(task_id)
+
+        try:
+            client.complete_task(task_id)
+        except MyITDeskAPIError as exc:
+            bot.answer_callback_query(call.id, f"Ошибка: {exc}")
+            return
+        finally:
+            with completion_lock:
+                completing_task_ids.discard(task_id)
 
         bot.answer_callback_query(call.id, "Задача выполнена.")
         if call.message:

@@ -1,3 +1,4 @@
+from time import perf_counter
 from typing import Any
 
 import requests
@@ -74,6 +75,11 @@ class MyITDeskClient:
         if isinstance(payload, dict) and isinstance(payload.get("results"), list):
             return payload["results"]
         raise MyITDeskAPIError("Неожиданный формат списка задач")
+
+    def health_check(self) -> int:
+        started = perf_counter()
+        self._request("GET", "/api/v1/health/")
+        return round((perf_counter() - started) * 1000)
 
     def create_task(self, title: str, kind: str, priority: str, due: str | None = None) -> dict[str, Any]:
         data: dict[str, Any] = {"title": title, "kind": kind, "priority": priority}
