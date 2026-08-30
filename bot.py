@@ -7,6 +7,7 @@ from telebot import types
 
 from api_client import MyITDeskAPIError, MyITDeskClient
 from config import Settings
+from export_utils import ExportFormat, export_future_tasks
 
 
 HELP_TEXT = """Команды MyIT Desk:
@@ -14,6 +15,8 @@ HELP_TEXT = """Команды MyIT Desk:
 /tasks - активные задачи
 /today - задачи на сегодня
 /overdue - просроченные задачи
+/export - будущие задачи в Excel
+/export csv - будущие задачи в CSV
 /new - добавить задачу
 /help - показать справку
 
@@ -43,6 +46,15 @@ def _task_text(task: dict[str, Any]) -> str:
         f"Срок: {due}\n"
         f"Категория: {category}"
     )
+
+
+def _export_format(message_text: str | None) -> ExportFormat:
+    value = message_text.partition(" ")[2].strip().lower() if message_text else ""
+    if not value or value == "xlsx":
+        return "xlsx"
+    if value == "csv":
+        return "csv"
+    raise ValueError("Укажи формат xlsx или csv.")
 
 
 def create_bot(settings: Settings) -> telebot.TeleBot:
@@ -107,6 +119,31 @@ def create_bot(settings: Settings) -> telebot.TeleBot:
     @private
     def overdue_command(message: types.Message) -> None:
         show_tasks(message, "overdue")
+
+    @bot.message_handler(commands=["export"])
+    @private
+    def export_command(message: types.Message) -> None:
+        try:
+            export_format = _export_format(message.text)
+            tasks = client.list_tasks("future")
+        except ValueError as exc:
+            bot.reply_to(message, str(exc))
+            return
+        except MyITDeskAPIError as exc:
+            bot.reply_to(message, f"Не удалось получить данные: {exc}")
+            return
+
+        if not tasks:
+            bot.reply_to(message, "Будущих задач не найдено.")
+            return
+
+        output, filename = export_future_tasks(tasks, export_format)
+        bot.send_document(
+            message.chat.id,
+            output,
+            visible_file_name=filename,
+            caption=f"Будущие задачи: {len(tasks)}",
+        )
 
     @bot.message_handler(commands=["new"])
     @private
