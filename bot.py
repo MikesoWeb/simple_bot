@@ -14,6 +14,7 @@ HELP_TEXT = """Команды MyIT Desk:
 /tasks - активные задачи
 /today - задачи на сегодня
 /overdue - просроченные задачи
+/critical - критические задачи
 /new - добавить задачу
 /help - показать справку
 
@@ -51,6 +52,7 @@ def create_bot(settings: Settings) -> telebot.TeleBot:
         settings.api_url,
         settings.api_token,
         settings.request_timeout,
+        settings.max_retries,
     )
 
     def private(handler: Callable[..., Any]) -> Callable[..., Any]:
@@ -107,6 +109,11 @@ def create_bot(settings: Settings) -> telebot.TeleBot:
     @private
     def overdue_command(message: types.Message) -> None:
         show_tasks(message, "overdue")
+
+    @bot.message_handler(commands=["critical"])
+    @private
+    def critical_command(message: types.Message) -> None:
+        show_tasks(message, "critical")
 
     @bot.message_handler(commands=["new"])
     @private
